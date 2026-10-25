@@ -159,6 +159,7 @@ class _AdminReportsScreenState extends State<AdminReportsScreen> {
     final picker = ImagePicker();
     File? selectedImage;
     var isSelectingImage = false;
+    String? noteError;
 
     final proof = await showDialog<_ResolutionProof>(
       context: context,
@@ -242,9 +243,15 @@ class _AdminReportsScreenState extends State<AdminReportsScreen> {
                     TextField(
                       controller: _resolutionNoteController,
                       maxLines: 3,
-                      decoration: const InputDecoration(
-                        labelText: "Resolution Note (Optional)",
-                        border: OutlineInputBorder(),
+                      onChanged: (value) {
+                        if (noteError != null && value.trim().length >= 20) {
+                          setDialogState(() => noteError = null);
+                        }
+                      },
+                      decoration: InputDecoration(
+                        labelText: "Resolution Note *",
+                        errorText: noteError,
+                        border: const OutlineInputBorder(),
                       ),
                     ),
                   ],
@@ -261,13 +268,19 @@ class _AdminReportsScreenState extends State<AdminReportsScreen> {
               ElevatedButton(
                 onPressed: selectedImage == null || isSelectingImage
                     ? null
-                    : () => Navigator.pop(
-                        dialogContext,
-                        _ResolutionProof(
-                          image: selectedImage!,
-                          note: _resolutionNoteController.text.trim(),
-                        ),
-                      ),
+                    : () {
+                        final note = _resolutionNoteController.text.trim();
+                        if (note.length < 20) {
+                          setDialogState(() {
+                            noteError = "Enter at least 20 characters.";
+                          });
+                          return;
+                        }
+                        Navigator.pop(
+                          dialogContext,
+                          _ResolutionProof(image: selectedImage!, note: note),
+                        );
+                      },
                 child: const Text("Confirm Resolved"),
               ),
             ],
@@ -402,6 +415,12 @@ class _AdminReportsScreenState extends State<AdminReportsScreen> {
       }
 
       if (result == "Resolved" && resolutionProof != null) {
+        final resolutionNote = resolutionProof.note.trim();
+        if (resolutionNote.length < 20) {
+          throw ArgumentError(
+            "Resolution Note must contain at least 20 characters.",
+          );
+        }
         String resolutionImageUrl;
         try {
           resolutionImageUrl = await _cloudinaryService.uploadReportImage(
@@ -423,7 +442,7 @@ class _AdminReportsScreenState extends State<AdminReportsScreen> {
 
         updateData.addAll({
           "resolutionImageUrl": resolutionImageUrl,
-          "resolutionNote": resolutionProof.note,
+          "resolutionNote": resolutionNote,
           "resolvedAt": FieldValue.serverTimestamp(),
         });
       }

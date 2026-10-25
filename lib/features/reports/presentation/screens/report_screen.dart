@@ -824,7 +824,7 @@ class _ReportScreenState extends State<ReportScreen> {
                                   ),
                                   const SizedBox(height: AppSpacing.xSmall),
                                   Text(
-                                    "BARANGUARD is for environmental sanitation and community safety concerns within Barangay Sto. Tomas. For emergencies requiring immediate assistance, contact the appropriate emergency service.",
+                                    "BARANGUARD is for environmental sanitation and community safety concerns within Barangay Sto. Tomas. For emergencies requiring immediate assistance, call 911.",
                                     style: Theme.of(context).textTheme.bodySmall
                                         ?.copyWith(
                                           color: AppColors.secondaryText,

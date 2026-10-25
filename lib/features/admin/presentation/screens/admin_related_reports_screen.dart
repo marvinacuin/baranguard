@@ -501,6 +501,7 @@ class _AdminRelatedReportMembersScreenState
     File? selectedImage;
     var isSelectingImage = false;
     var isConfirmingResolution = false;
+    String? noteError;
 
     return showDialog<_GroupResolutionProof>(
       context: context,
@@ -583,9 +584,15 @@ class _AdminRelatedReportMembersScreenState
                     TextField(
                       controller: _resolutionNoteController,
                       maxLines: 3,
-                      decoration: const InputDecoration(
-                        labelText: "Resolution Note (Optional)",
-                        border: OutlineInputBorder(),
+                      onChanged: (value) {
+                        if (noteError != null && value.trim().length >= 20) {
+                          setDialogState(() => noteError = null);
+                        }
+                      },
+                      decoration: InputDecoration(
+                        labelText: "Resolution Note *",
+                        errorText: noteError,
+                        border: const OutlineInputBorder(),
                       ),
                     ),
                   ],
@@ -607,13 +614,20 @@ class _AdminRelatedReportMembersScreenState
                     ? null
                     : () {
                         if (isConfirmingResolution) return;
+                        final note = _resolutionNoteController.text.trim();
+                        if (note.length < 20) {
+                          setDialogState(() {
+                            noteError = "Enter at least 20 characters.";
+                          });
+                          return;
+                        }
                         isConfirmingResolution = true;
                         setDialogState(() {});
                         Navigator.pop(
                           dialogContext,
                           _GroupResolutionProof(
                             image: selectedImage!,
-                            note: _resolutionNoteController.text.trim(),
+                            note: note,
                           ),
                         );
                       },
@@ -647,17 +661,24 @@ class _AdminRelatedReportMembersScreenState
     final succeeded = await _runWithLoading(
       title: "Resolving related incident...",
       operation: () async {
+        final resolutionNote = (_cachedResolutionImageUrl == null
+                ? proof?.note
+                : _cachedResolutionNote)
+            ?.trim();
+        if (resolutionNote == null || resolutionNote.length < 20) {
+          throw ArgumentError(
+            "Resolution Note must contain at least 20 characters.",
+          );
+        }
         await _groupService.validateGroupForResolution(
           incidentGroupId: widget.incidentGroupId,
           primaryReportId: widget.primaryReportId,
         );
         var resolutionImageUrl = _cachedResolutionImageUrl;
-        var resolutionNote = _cachedResolutionNote;
         if (resolutionImageUrl == null) {
           resolutionImageUrl = await _cloudinaryService.uploadReportImage(
             proof!.image,
           );
-          resolutionNote = proof.note;
           _cachedResolutionImageUrl = resolutionImageUrl;
           _cachedResolutionNote = resolutionNote;
         }
@@ -665,7 +686,7 @@ class _AdminRelatedReportMembersScreenState
           incidentGroupId: widget.incidentGroupId,
           primaryReportId: widget.primaryReportId,
           resolutionImageUrl: resolutionImageUrl,
-          resolutionNote: resolutionNote ?? "",
+          resolutionNote: resolutionNote,
         );
       },
     );

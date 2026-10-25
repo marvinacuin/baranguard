@@ -180,6 +180,11 @@ class IncidentGroupService {
     if (resolutionImageUrl.trim().isEmpty) {
       throw ArgumentError("Resolution proof is required.");
     }
+    if (resolutionNote.trim().length < 20) {
+      throw ArgumentError(
+        "Resolution Note must contain at least 20 characters.",
+      );
+    }
     final initialMembers = await _loadCurrentGroup(
       incidentGroupId: incidentGroupId,
       primaryReportId: primaryReportId,
@@ -202,7 +207,7 @@ class IncidentGroupService {
         transaction.update(member.reference, {
           "status": "Resolved",
           "resolutionImageUrl": resolutionImageUrl,
-          "resolutionNote": resolutionNote,
+          "resolutionNote": resolutionNote.trim(),
           "resolvedAt": FieldValue.serverTimestamp(),
           "updatedAt": FieldValue.serverTimestamp(),
         });
