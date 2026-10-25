@@ -446,7 +446,8 @@ class _ReportScreenState extends State<ReportScreen> {
                     .snapshots(),
 
                 builder: (context, snapshot) {
-                  if (snapshot.connectionState == ConnectionState.waiting) {
+                  if (snapshot.connectionState == ConnectionState.waiting &&
+                      !snapshot.hasData) {
                     return const Center(child: CircularProgressIndicator());
                   }
 
