@@ -1,0 +1,1070 @@
+rules_version = '2'; 
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return signedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return signedIn()
+          && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+          && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == "Admin";
+    }
+
+    function isVerifiedCitizenOrAdmin() {
+      return isAdmin()
+          || (signedIn() && request.auth.token.email_verified == true);
+    }
+
+    function moderationPath(userId) {
+      return /databases/$(database)/documents/citizenModeration/$(userId);
+    }
+
+    function suspensionHistoryPath(userId, eventId) {
+      return /databases/$(database)/documents/citizenModeration/$(userId)/suspensionHistory/$(eventId);
+    }
+
+    function moderationNotificationPath(notificationId) {
+      return /databases/$(database)/documents/notifications/$(notificationId);
+    }
+
+    function isReportingSuspended(userId) {
+      let path = moderationPath(userId);
+      return exists(path)
+          && get(path).data.liftedAt == null
+          && request.time
+              < get(path).data.suspensionStartedAt
+                  + suspensionDuration(get(path).data.suspensionCount);
+    }
+
+    function validSuspensionReason(reason) {
+      return reason in [
+        "Repeated False / Invalid Reports",
+        "Repeated Inappropriate Content",
+        "Spam / Abuse of Reporting System",
+        "Repeated Test / Accidental Reports",
+        "Misuse of Reporting Feature",
+        "Repeated Reports Outside Barangay Sto. Tomas",
+        "Other"
+      ];
+    }
+
+    function validSuspensionExplanation(reason, explanation) {
+      return explanation is string
+          && explanation.size() <= 500
+          && (reason != "Other" || explanation.trim().size() > 0);
+    }
+
+    function suspensionDurationDays(suspensionCount) {
+      return suspensionCount == 1
+          ? 1
+          : suspensionCount == 2
+              ? 7
+              : suspensionCount == 3 ? 30 : 60;
+    }
+
+    function suspensionDuration(suspensionCount) {
+      return duration.value(suspensionDurationDays(suspensionCount), "d");
+    }
+
+    function validModerationDocument(data) {
+      return data.keys().hasAll([
+            "suspensionCount",
+            "suspensionStartedAt",
+            "suspensionReason",
+            "suspensionExplanation",
+            "liftedAt",
+            "updatedAt"
+          ])
+          && data.keys().hasOnly([
+            "suspensionCount",
+            "suspensionStartedAt",
+            "suspensionReason",
+            "suspensionExplanation",
+            "liftedAt",
+            "updatedAt"
+          ])
+          && data.suspensionCount is int
+          && data.suspensionCount >= 1
+          && data.suspensionStartedAt is timestamp
+          && data.suspensionReason is string
+          && data.suspensionReason.size() <= 100
+          && data.suspensionExplanation is string
+          && (data.liftedAt == null || data.liftedAt is timestamp)
+          && data.updatedAt is timestamp
+          && validSuspensionReason(data.suspensionReason)
+          && validSuspensionExplanation(
+            data.suspensionReason,
+            data.suspensionExplanation
+          );
+    }
+
+    // Only the latest, naturally expired suspension can produce this notice.
+    function ownExpiredNotificationPath(notificationId) {
+      let uid = request.auth.uid;
+      let path = moderationPath(uid);
+      return exists(path)
+          && ownExpiredNotificationState(notificationId, uid, get(path).data);
+    }
+
+    function ownExpiredNotificationState(notificationId, uid, state) {
+      return request.auth.token.email_verified == true
+          && get(/databases/$(database)/documents/users/$(uid)).data.role == "Citizen"
+          && validModerationDocument(state)
+          && state.liftedAt == null
+          && request.time >= state.suspensionStartedAt + suspensionDuration(state.suspensionCount)
+          && notificationId == "reportingSuspensionExpired_" + uid + "_" + string(state.suspensionCount);
+    }
+
+    function validOwnExpirationNotification(notificationId) {
+      return ownExpiredNotificationPath(notificationId)
+          && validOwnExpirationNotificationData(
+            notificationId,
+            get(moderationPath(request.auth.uid)).data
+          );
+    }
+
+    function validOwnExpirationNotificationData(notificationId, state) {
+      let data = request.resource.data;
+      return data.keys().hasAll(["notificationId", "userId", "type", "title", "message",
+              "suspensionNumber", "suspensionStartedAt", "createdAt", "isRead"])
+          && data.keys().hasOnly(["notificationId", "userId", "type", "title", "message",
+              "suspensionNumber", "suspensionStartedAt", "createdAt", "isRead"])
+          && data.notificationId == notificationId
+          && data.userId == request.auth.uid
+          && data.type == "reportingSuspensionExpired"
+          && data.title == "Reporting Access Restored"
+          && data.message == "Your temporary reporting suspension has ended. You can now submit reports again."
+          && data.suspensionNumber is int
+          && data.suspensionNumber == state.suspensionCount
+          && data.suspensionStartedAt is timestamp
+          && data.suspensionStartedAt == state.suspensionStartedAt
+          && data.createdAt is timestamp && data.createdAt == request.time
+          && data.isRead == false;
+    }
+
+    function validSuspensionHistoryAfter(userId, suspensionCount) {
+      let eventId = "suspension_" + string(suspensionCount);
+      let path = suspensionHistoryPath(userId, eventId);
+      return existsAfter(path)
+          && getAfter(path).data.eventType == "suspended"
+          && getAfter(path).data.suspensionNumber == suspensionCount
+          && getAfter(path).data.durationDays
+              == suspensionDurationDays(suspensionCount)
+          && getAfter(path).data.reason
+              == getAfter(moderationPath(userId)).data.suspensionReason
+          && getAfter(path).data.explanation
+              == getAfter(moderationPath(userId)).data.suspensionExplanation
+          && getAfter(path).data.startedAt == request.time
+          && getAfter(path).data.performedBy == request.auth.uid;
+    }
+
+    function validLiftHistoryAfter(userId, suspensionCount) {
+      let eventId = "lift_" + string(suspensionCount);
+      let path = suspensionHistoryPath(userId, eventId);
+      return existsAfter(path)
+          && getAfter(path).data.eventType == "lifted"
+          && getAfter(path).data.suspensionNumber == suspensionCount
+          && getAfter(path).data.liftReason is string
+          && getAfter(path).data.liftReason.trim().size() > 0
+          && getAfter(path).data.liftReason.size() <= 500
+          && getAfter(path).data.liftedAt == request.time
+          && getAfter(path).data.performedBy == request.auth.uid;
+    }
+
+    function validSuspensionNotificationAfter(userId, suspensionCount) {
+      let notificationId = "reportingSuspended_"
+          + userId + "_" + string(suspensionCount);
+      let path = moderationNotificationPath(notificationId);
+      return existsAfter(path)
+          && getAfter(path).data.notificationId == notificationId
+          && getAfter(path).data.userId == userId
+          && getAfter(path).data.type == "reportingSuspended"
+          && getAfter(path).data.suspensionNumber == suspensionCount
+          && getAfter(path).data.durationDays
+              == suspensionDurationDays(suspensionCount)
+          && getAfter(path).data.suspensionStartedAt == request.time
+          && getAfter(path).data.createdAt == request.time
+          && getAfter(path).data.isRead == false
+          && getAfter(path).data.reason
+              == getAfter(moderationPath(userId)).data.suspensionReason
+          && getAfter(path).data.explanation
+              == getAfter(moderationPath(userId)).data.suspensionExplanation;
+    }
+
+    function validLiftNotificationAfter(userId, suspensionCount) {
+      let notificationId = "reportingSuspensionLifted_"
+          + userId + "_" + string(suspensionCount);
+      let path = moderationNotificationPath(notificationId);
+      return existsAfter(path)
+          && getAfter(path).data.notificationId == notificationId
+          && getAfter(path).data.userId == userId
+          && getAfter(path).data.type == "reportingSuspensionLifted"
+          && getAfter(path).data.suspensionNumber == suspensionCount
+          && getAfter(path).data.liftedAt == request.time
+          && getAfter(path).data.createdAt == request.time
+          && getAfter(path).data.isRead == false;
+    }
+
+    function twoDigit(value) {
+      return value < 10 ? "0" + string(value) : string(value);
+    }
+
+    function philippineDayKey() {
+      let philippineTime = request.time + duration.value(8, "h");
+      return string(philippineTime.year())
+          + "-" + twoDigit(philippineTime.month())
+          + "-" + twoDigit(philippineTime.day());
+    }
+
+    function dailyQuotaPath(userId) {
+      return /databases/$(database)/documents/dailyReportQuotas/$(userId + "_" + philippineDayKey());
+    }
+
+    function quotaConsumesReport(userId, reportId) {
+      let quotaPath = dailyQuotaPath(userId);
+      return getAfter(quotaPath).data.ownerUid == userId
+          && getAfter(quotaPath).data.dayKey == philippineDayKey()
+          && getAfter(quotaPath).data.reportIds is list
+          && getAfter(quotaPath).data.reportIds.hasAny([reportId])
+          && (
+            (
+              !exists(quotaPath)
+              && getAfter(quotaPath).data.reportIds.size() == 1
+            )
+            || (
+              exists(quotaPath)
+              && get(quotaPath).data.reportIds is list
+              && !get(quotaPath).data.reportIds.hasAny([reportId])
+              && getAfter(quotaPath).data.reportIds.size()
+                  == get(quotaPath).data.reportIds.size() + 1
+            )
+          );
+    }
+
+    function isUngrouped(reportData) {
+      return !reportData.keys().hasAny(["incidentGroupId"])
+          || reportData.incidentGroupId == null
+          || reportData.incidentGroupId == "";
+    }
+
+    function isGrouped(reportData) {
+      return reportData.keys().hasAny(["incidentGroupId"])
+          && reportData.incidentGroupId is string
+          && reportData.incidentGroupId.size() > 0;
+    }
+
+    function primaryWasEligibleForGrouping(reportData) {
+      return exists(
+            /databases/$(database)/documents/reports/$(reportData.primaryReportId)
+          )
+          && isUngrouped(
+            get(
+              /databases/$(database)/documents/reports/$(reportData.primaryReportId)
+            ).data
+          )
+          && get(
+            /databases/$(database)/documents/reports/$(reportData.primaryReportId)
+          ).data.get("isRemoved", false) == false
+          && get(
+            /databases/$(database)/documents/reports/$(reportData.primaryReportId)
+          ).data.status in ["Pending", "In Progress"];
+    }
+
+    function primaryAfterGroupingMatches(reportData) {
+      return getAfter(
+            /databases/$(database)/documents/reports/$(reportData.primaryReportId)
+          ).data.reportId == reportData.primaryReportId
+          && getAfter(
+            /databases/$(database)/documents/reports/$(reportData.primaryReportId)
+          ).data.primaryReportId == reportData.primaryReportId
+          && getAfter(
+            /databases/$(database)/documents/reports/$(reportData.primaryReportId)
+          ).data.incidentGroupId == reportData.incidentGroupId
+          && getAfter(
+            /databases/$(database)/documents/reports/$(reportData.primaryReportId)
+          ).data.groupedAt == request.time
+          && getAfter(
+            /databases/$(database)/documents/reports/$(reportData.primaryReportId)
+          ).data.groupedBy == request.auth.uid
+          && getAfter(
+            /databases/$(database)/documents/reports/$(reportData.primaryReportId)
+          ).data.get("isRemoved", false) == false
+          && getAfter(
+            /databases/$(database)/documents/reports/$(reportData.primaryReportId)
+          ).data.status in ["Pending", "In Progress"]
+          && getAfter(
+            /databases/$(database)/documents/reports/$(reportData.primaryReportId)
+          ).data.category == reportData.category;
+    }
+
+    match /users/{userId} {
+      // Users can read only their own profile.
+      allow get: if isOwner(userId);
+      allow list: if false;
+
+      // Registration can create only the signed-in user's Citizen profile.
+      allow create: if isOwner(userId)
+          && request.resource.data.uid == request.auth.uid
+          && request.resource.data.email == request.auth.token.email
+          && request.resource.data.role == "Citizen"
+          && request.resource.data.isVerified == false
+          && request.resource.data.keys().hasAll([
+            "uid",
+            "fullName",
+            "address",
+            "contactNumber",
+            "birthDate",
+            "age",
+            "email",
+            "role",
+            "isVerified",
+            "createdAt"
+          ])
+          && request.resource.data.keys().hasOnly([
+            "uid",
+            "fullName",
+            "address",
+            "contactNumber",
+            "birthDate",
+            "age",
+            "email",
+            "role",
+            "isVerified",
+            "createdAt"
+          ]);
+
+      // Citizens cannot change their role or any other protected profile field.
+      allow update: if isOwner(userId)
+          && (
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              "fullName",
+              "contactNumber",
+              "address"
+            ])
+            || (
+              request.resource.data.diff(resource.data).affectedKeys().hasAll([
+                "hasSeenOnboarding"
+              ])
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                "hasSeenOnboarding"
+              ])
+              && request.resource.data.hasSeenOnboarding is bool
+              && request.resource.data.hasSeenOnboarding == true
+            )
+          );
+
+      allow delete: if false;
+    }
+
+    match /citizenModeration/{citizenUid} {
+      allow get: if isOwner(citizenUid) || isAdmin();
+      allow list: if isAdmin();
+
+      allow create: if isAdmin()
+          && validModerationDocument(request.resource.data)
+          && request.resource.data.suspensionCount == 1
+          && request.resource.data.suspensionStartedAt == request.time
+          && request.resource.data.liftedAt == null
+          && request.resource.data.updatedAt == request.time
+          && validSuspensionHistoryAfter(citizenUid, 1)
+          && validSuspensionNotificationAfter(citizenUid, 1);
+
+      allow update: if isAdmin()
+          && validModerationDocument(resource.data)
+          && validModerationDocument(request.resource.data)
+          && (
+            (
+              (
+                resource.data.liftedAt != null
+                || request.time
+                    >= resource.data.suspensionStartedAt
+                        + suspensionDuration(resource.data.suspensionCount)
+              )
+              && request.resource.data.suspensionCount
+                  == resource.data.suspensionCount + 1
+              && request.resource.data.suspensionStartedAt == request.time
+              && request.resource.data.liftedAt == null
+              && request.resource.data.updatedAt == request.time
+              && validSuspensionHistoryAfter(
+                citizenUid,
+                request.resource.data.suspensionCount
+              )
+              && validSuspensionNotificationAfter(
+                citizenUid,
+                request.resource.data.suspensionCount
+              )
+            )
+            || (
+              resource.data.liftedAt == null
+              && request.time
+                  < resource.data.suspensionStartedAt
+                      + suspensionDuration(resource.data.suspensionCount)
+              && request.resource.data.suspensionCount
+                  == resource.data.suspensionCount
+              && request.resource.data.suspensionStartedAt
+                  == resource.data.suspensionStartedAt
+              && request.resource.data.suspensionReason
+                  == resource.data.suspensionReason
+              && request.resource.data.suspensionExplanation
+                  == resource.data.suspensionExplanation
+              && request.resource.data.liftedAt == request.time
+              && request.resource.data.updatedAt == request.time
+              && validLiftHistoryAfter(
+                citizenUid,
+                resource.data.suspensionCount
+              )
+              && validLiftNotificationAfter(
+                citizenUid,
+                resource.data.suspensionCount
+              )
+            )
+          );
+
+      allow delete: if false;
+
+      match /suspensionHistory/{eventId} {
+        allow read: if isAdmin();
+
+        allow create: if isAdmin()
+            && (
+              (
+                eventId
+                    == "suspension_"
+                        + string(request.resource.data.suspensionNumber)
+                && request.resource.data.keys().hasAll([
+                  "eventType",
+                  "suspensionNumber",
+                  "durationDays",
+                  "reason",
+                  "explanation",
+                  "startedAt",
+                  "performedBy"
+                ])
+                && request.resource.data.keys().hasOnly([
+                  "eventType",
+                  "suspensionNumber",
+                  "durationDays",
+                  "reason",
+                  "explanation",
+                  "startedAt",
+                  "performedBy"
+                ])
+                && request.resource.data.eventType == "suspended"
+                && request.resource.data.suspensionNumber is int
+                && request.resource.data.suspensionNumber >= 1
+                && request.resource.data.durationDays is int
+                && request.resource.data.durationDays
+                    == suspensionDurationDays(
+                      request.resource.data.suspensionNumber
+                    )
+                && request.resource.data.reason is string
+                && request.resource.data.reason.size() <= 100
+                && validSuspensionReason(request.resource.data.reason)
+                && validSuspensionExplanation(
+                  request.resource.data.reason,
+                  request.resource.data.explanation
+                )
+                && request.resource.data.startedAt == request.time
+                && request.resource.data.performedBy == request.auth.uid
+                && getAfter(moderationPath(citizenUid)).data.suspensionCount
+                    == request.resource.data.suspensionNumber
+                && getAfter(moderationPath(citizenUid)).data.suspensionReason
+                    == request.resource.data.reason
+                && getAfter(moderationPath(citizenUid))
+                        .data.suspensionExplanation
+                    == request.resource.data.explanation
+                && getAfter(moderationPath(citizenUid))
+                        .data.suspensionStartedAt
+                    == request.time
+                && getAfter(moderationPath(citizenUid)).data.updatedAt
+                    == request.time
+                && getAfter(moderationPath(citizenUid)).data.liftedAt == null
+              )
+              || (
+                eventId
+                    == "lift_"
+                        + string(request.resource.data.suspensionNumber)
+                && request.resource.data.keys().hasAll([
+                  "eventType",
+                  "suspensionNumber",
+                  "liftReason",
+                  "liftedAt",
+                  "performedBy"
+                ])
+                && request.resource.data.keys().hasOnly([
+                  "eventType",
+                  "suspensionNumber",
+                  "liftReason",
+                  "liftedAt",
+                  "performedBy"
+                ])
+                && request.resource.data.eventType == "lifted"
+                && request.resource.data.suspensionNumber is int
+                && request.resource.data.suspensionNumber >= 1
+                && request.resource.data.liftReason is string
+                && request.resource.data.liftReason.trim().size() > 0
+                && request.resource.data.liftReason.size() <= 500
+                && request.resource.data.liftedAt == request.time
+                && request.resource.data.performedBy == request.auth.uid
+                && getAfter(moderationPath(citizenUid)).data.suspensionCount
+                    == request.resource.data.suspensionNumber
+                && getAfter(moderationPath(citizenUid)).data.liftedAt
+                    == request.time
+                && getAfter(moderationPath(citizenUid)).data.updatedAt
+                    == request.time
+              )
+            );
+
+        allow update, delete: if false;
+      }
+    }
+
+    match /reports/{reportId} {
+      // Verified citizens and admins can read reports so the citizen map works.
+      allow read: if isVerifiedCitizenOrAdmin();
+
+      // Citizens can submit only reports that belong to them and start Pending.
+      allow create: if signedIn()
+          && !isAdmin()
+          && request.auth.token.email_verified == true
+          && request.resource.data.reportId == reportId
+          && request.resource.data.userId == request.auth.uid
+          && request.resource.data.status == "Pending"
+          && request.resource.data.isRemoved == false
+          && !isReportingSuspended(request.auth.uid)
+          && request.resource.data.updatedAt is timestamp
+          && request.resource.data.updatedAt == request.resource.data.createdAt
+          && quotaConsumesReport(request.auth.uid, reportId)
+          && request.resource.data.purokSubdivision in [
+            "Purok 1",
+            "Purok 2",
+            "Purok 3",
+            "Purok 4",
+            "Purok 5",
+            "Purok 6",
+            "Mercedes",
+            "Olivarez 7",
+            "Villa Catalina",
+            "Telegra",
+            "Pragmatic",
+            "South Plains 1",
+            "South City Homes",
+            "St Joseph Village2",
+            "Susana Homes",
+            "Sitio Pagasa1",
+            "Sitio Pagasa2",
+            "South Plains 2",
+            "Althea Residences",
+            "Adelina 3",
+            "Adelina Extension",
+            "Olivarez South",
+            "Olivarez Cmpd",
+            "Olivarez Bukid",
+            "Welmanville",
+            "Citation",
+            "United Estates",
+            "Town & Country",
+            "Area not specified"
+          ]
+          && request.resource.data.keys().hasAll([
+            "reportId",
+            "userId",
+            "category",
+            "description",
+            "purokSubdivision",
+            "imageUrl",
+            "latitude",
+            "longitude",
+            "status",
+            "isRemoved",
+            "createdAt",
+            "updatedAt"
+          ])
+          && request.resource.data.keys().hasOnly([
+            "reportId",
+            "userId",
+            "category",
+            "description",
+            "purokSubdivision",
+            "imageUrl",
+            "latitude",
+            "longitude",
+            "status",
+            "isRemoved",
+            "createdAt",
+            "updatedAt"
+          ]);
+
+      // Admins can change status. Resolving also requires resolution proof.
+      allow update: if isAdmin()
+          && resource.data.get("isRemoved", false) == false
+          && (
+            (
+              isUngrouped(resource.data)
+              &&
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                "status",
+                "updatedAt",
+                "inProgressAt"
+              ])
+              && request.resource.data.diff(resource.data).affectedKeys().hasAll([
+                "status",
+                "updatedAt",
+                "inProgressAt"
+              ])
+              && resource.data.status == "Pending"
+              && request.resource.data.status == "In Progress"
+              && request.resource.data.inProgressAt is timestamp
+              && request.resource.data.inProgressAt == request.time
+              && request.resource.data.updatedAt == request.time
+            )
+            || (
+              isGrouped(resource.data)
+              && request.resource.data.diff(resource.data).affectedKeys().hasAll([
+                "status",
+                "updatedAt",
+                "inProgressAt"
+              ])
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                "status",
+                "updatedAt",
+                "inProgressAt"
+              ])
+              && resource.data.status == "Pending"
+              && request.resource.data.status == "In Progress"
+              && request.resource.data.inProgressAt is timestamp
+              && request.resource.data.inProgressAt == request.time
+              && request.resource.data.updatedAt == request.time
+              && request.resource.data.incidentGroupId == resource.data.incidentGroupId
+              && request.resource.data.primaryReportId == resource.data.primaryReportId
+              && request.resource.data.groupedAt == resource.data.groupedAt
+              && request.resource.data.groupedBy == resource.data.groupedBy
+            )
+            || (
+              isUngrouped(resource.data)
+              &&
+              resource.data.status == "In Progress"
+              &&
+              request.resource.data.status == "Resolved"
+              && request.resource.data.diff(resource.data).affectedKeys().hasAll([
+                "status",
+                "resolutionImageUrl",
+                "resolutionNote",
+                "resolvedAt",
+                "updatedAt"
+              ])
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                "status",
+                "resolutionImageUrl",
+                "resolutionNote",
+                "resolvedAt",
+                "updatedAt"
+              ])
+              && request.resource.data.resolutionImageUrl is string
+              && request.resource.data.resolutionImageUrl.size() > 0
+              && request.resource.data.resolutionNote is string
+              && request.resource.data.resolvedAt == request.time
+              && request.resource.data.updatedAt == request.time
+            )
+            || (
+              isGrouped(resource.data)
+              && request.resource.data.diff(resource.data).affectedKeys().hasAll([
+                "status",
+                "resolutionImageUrl",
+                "resolutionNote",
+                "resolvedAt",
+                "updatedAt"
+              ])
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                "status",
+                "resolutionImageUrl",
+                "resolutionNote",
+                "resolvedAt",
+                "updatedAt"
+              ])
+              && resource.data.status == "In Progress"
+              && request.resource.data.status == "Resolved"
+              && request.resource.data.resolutionImageUrl is string
+              && request.resource.data.resolutionImageUrl.size() > 0
+              && request.resource.data.resolutionNote is string
+              && request.resource.data.resolvedAt == request.time
+              && request.resource.data.updatedAt == request.time
+              && request.resource.data.incidentGroupId == resource.data.incidentGroupId
+              && request.resource.data.primaryReportId == resource.data.primaryReportId
+              && request.resource.data.groupedAt == resource.data.groupedAt
+              && request.resource.data.groupedBy == resource.data.groupedBy
+            )
+            || (
+              isUngrouped(resource.data)
+              &&
+              request.resource.data.diff(resource.data).affectedKeys().hasAll([
+                "isRemoved",
+                "removedReason",
+                "removedExplanation",
+                "removedAt",
+                "removedBy",
+                "updatedAt"
+              ])
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                "isRemoved",
+                "removedReason",
+                "removedExplanation",
+                "removedAt",
+                "removedBy",
+                "updatedAt"
+              ])
+              && resource.data.status in ["Pending", "In Progress"]
+              && request.resource.data.status == resource.data.status
+              && request.resource.data.isRemoved == true
+              && request.resource.data.removedReason in [
+                "Duplicate",
+                "False / Invalid Report",
+                "Inappropriate Content",
+                "Test / Accidental Report",
+                "Other"
+              ]
+              && request.resource.data.removedExplanation is string
+              && (
+                request.resource.data.removedReason != "Other"
+                || request.resource.data.removedExplanation.size() > 0
+              )
+              && request.resource.data.removedAt == request.time
+              && request.resource.data.removedBy == request.auth.uid
+              && request.resource.data.updatedAt == request.time
+            )
+            || (
+              request.resource.data.diff(resource.data).affectedKeys().hasAll([
+                "incidentGroupId",
+                "primaryReportId",
+                "groupedAt",
+                "groupedBy"
+              ])
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                "incidentGroupId",
+                "primaryReportId",
+                "groupedAt",
+                "groupedBy"
+              ])
+              && resource.data.get("isRemoved", false) == false
+              && resource.data.status in ["Pending", "In Progress"]
+              && isUngrouped(resource.data)
+              && request.resource.data.incidentGroupId is string
+              && request.resource.data.incidentGroupId.size() > 0
+              && request.resource.data.primaryReportId is string
+              && request.resource.data.primaryReportId.size() > 0
+              && request.resource.data.groupedAt is timestamp
+              && request.resource.data.groupedAt == request.time
+              && request.resource.data.groupedBy == request.auth.uid
+              && request.resource.data.incidentGroupId != request.resource.data.primaryReportId
+              && request.resource.data.reportId == reportId
+              && request.resource.data.reportId == resource.data.reportId
+              && request.resource.data.userId == resource.data.userId
+              && request.resource.data.status == resource.data.status
+              && request.resource.data.category == resource.data.category
+              && request.resource.data.description == resource.data.description
+              && request.resource.data.purokSubdivision == resource.data.purokSubdivision
+              && request.resource.data.imageUrl == resource.data.imageUrl
+              && request.resource.data.latitude == resource.data.latitude
+              && request.resource.data.longitude == resource.data.longitude
+              && request.resource.data.createdAt == resource.data.createdAt
+              && request.resource.data.updatedAt == resource.data.updatedAt
+              && primaryWasEligibleForGrouping(request.resource.data)
+              && primaryAfterGroupingMatches(request.resource.data)
+            )
+          );
+
+      allow delete: if false;
+    }
+
+    match /dailyReportQuotas/{quotaId} {
+      allow get: if signedIn()
+          && quotaId == request.auth.uid + "_" + philippineDayKey();
+      allow list: if false;
+
+      allow create: if signedIn()
+          && !isAdmin()
+          && request.auth.token.email_verified == true
+          && quotaId == request.auth.uid + "_" + philippineDayKey()
+          && request.resource.data.ownerUid == request.auth.uid
+          && request.resource.data.dayKey == philippineDayKey()
+          && request.resource.data.updatedAt == request.time
+          && request.resource.data.reportIds is list
+          && request.resource.data.reportIds.size() == 1
+          && request.resource.data.reportIds.toSet().size() == 1
+          && request.resource.data.keys().hasAll([
+            "ownerUid",
+            "dayKey",
+            "reportIds",
+            "updatedAt"
+          ])
+          && request.resource.data.keys().hasOnly([
+            "ownerUid",
+            "dayKey",
+            "reportIds",
+            "updatedAt"
+          ])
+          && !exists(
+            /databases/$(database)/documents/reports/$(request.resource.data.reportIds[0])
+          )
+          && existsAfter(
+            /databases/$(database)/documents/reports/$(request.resource.data.reportIds[0])
+          )
+          && getAfter(
+            /databases/$(database)/documents/reports/$(request.resource.data.reportIds[0])
+          ).data.reportId == request.resource.data.reportIds[0]
+          && getAfter(
+            /databases/$(database)/documents/reports/$(request.resource.data.reportIds[0])
+          ).data.userId == request.auth.uid;
+
+      allow update: if signedIn()
+          && !isAdmin()
+          && request.auth.token.email_verified == true
+          && quotaId == request.auth.uid + "_" + philippineDayKey()
+          && resource.data.ownerUid == request.auth.uid
+          && resource.data.dayKey == philippineDayKey()
+          && resource.data.reportIds is list
+          && request.resource.data.ownerUid == resource.data.ownerUid
+          && request.resource.data.dayKey == resource.data.dayKey
+          && request.resource.data.updatedAt == request.time
+          && request.resource.data.reportIds is list
+          && request.resource.data.reportIds.size()
+              == resource.data.reportIds.size() + 1
+          && request.resource.data.reportIds.size() <= 5 
+          && request.resource.data.reportIds.toSet().size()
+              == request.resource.data.reportIds.size()
+          && request.resource.data.reportIds.hasAll(resource.data.reportIds)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            "reportIds",
+            "updatedAt"
+          ])
+          && request.resource.data.keys().hasOnly([
+            "ownerUid",
+            "dayKey",
+            "reportIds",
+            "updatedAt"
+          ])
+          && request.resource.data.reportIds.removeAll(resource.data.reportIds).size() == 1
+          && !exists(
+            /databases/$(database)/documents/reports/$(request.resource.data.reportIds.removeAll(resource.data.reportIds)[0])
+          )
+          && existsAfter(
+            /databases/$(database)/documents/reports/$(request.resource.data.reportIds.removeAll(resource.data.reportIds)[0])
+          )
+          && getAfter(
+            /databases/$(database)/documents/reports/$(request.resource.data.reportIds.removeAll(resource.data.reportIds)[0])
+          ).data.reportId
+              == request.resource.data.reportIds.removeAll(resource.data.reportIds)[0]
+          && getAfter(
+            /databases/$(database)/documents/reports/$(request.resource.data.reportIds.removeAll(resource.data.reportIds)[0])
+          ).data.userId == request.auth.uid;
+
+      allow delete: if false;
+    }
+
+    match /notifications/{notificationId} {
+      // Transaction lookup for a missing, deterministic, self-owned notice only.
+      allow get: if signedIn()
+          && !exists(/databases/$(database)/documents/notifications/$(notificationId))
+          && ownExpiredNotificationPath(notificationId);
+      allow create: if signedIn() && !isAdmin()
+          && validOwnExpirationNotification(notificationId);
+
+      // Citizens can read only their notifications. Admin read access is not needed.
+      allow read: if signedIn()
+          && resource.data.userId == request.auth.uid;
+
+      // Existing report-status notifications retain their exact schema.
+      allow create: if isAdmin()
+          && (
+            (
+              request.resource.data.notificationId == notificationId
+              && request.resource.data.isRead == false
+              && request.resource.data.status in [
+                "Pending",
+                "In Progress",
+                "Resolved",
+                "Removed"
+              ]
+              && request.resource.data.keys().hasAll([
+                "notificationId",
+                "userId",
+                "reportId",
+                "title",
+                "message",
+                "status",
+                "createdAt",
+                "isRead"
+              ])
+              && request.resource.data.keys().hasOnly([
+                "notificationId",
+                "userId",
+                "reportId",
+                "title",
+                "message",
+                "status",
+                "createdAt",
+                "isRead"
+              ])
+            )
+            || (
+              request.resource.data.keys().hasAll([
+                "notificationId",
+                "userId",
+                "type",
+                "title",
+                "message",
+                "reason",
+                "explanation",
+                "suspensionNumber",
+                "durationDays",
+                "suspensionStartedAt",
+                "createdAt",
+                "isRead"
+              ])
+              && request.resource.data.keys().hasOnly([
+                "notificationId",
+                "userId",
+                "type",
+                "title",
+                "message",
+                "reason",
+                "explanation",
+                "suspensionNumber",
+                "durationDays",
+                "suspensionStartedAt",
+                "createdAt",
+                "isRead"
+              ])
+              && request.resource.data.notificationId == notificationId
+              && notificationId == "reportingSuspended_"
+                  + request.resource.data.userId + "_"
+                  + string(request.resource.data.suspensionNumber)
+              && request.resource.data.userId is string
+              && request.resource.data.type == "reportingSuspended"
+              && request.resource.data.title is string
+              && request.resource.data.message is string
+              && request.resource.data.reason is string
+              && request.resource.data.explanation is string
+              && request.resource.data.suspensionNumber is int
+              && request.resource.data.suspensionNumber >= 1
+              && request.resource.data.durationDays is int
+              && request.resource.data.durationDays
+                  == suspensionDurationDays(
+                    request.resource.data.suspensionNumber
+                  )
+              && request.resource.data.suspensionStartedAt is timestamp
+              && request.resource.data.suspensionStartedAt == request.time
+              && request.resource.data.createdAt is timestamp
+              && request.resource.data.createdAt == request.time
+              && request.resource.data.isRead == false
+              && validSuspensionReason(request.resource.data.reason)
+              && validSuspensionExplanation(
+                request.resource.data.reason,
+                request.resource.data.explanation
+              )
+              && getAfter(
+                moderationPath(request.resource.data.userId)
+              ).data.suspensionCount
+                  == request.resource.data.suspensionNumber
+              && getAfter(
+                moderationPath(request.resource.data.userId)
+              ).data.suspensionStartedAt
+                  == request.resource.data.suspensionStartedAt
+              && getAfter(
+                moderationPath(request.resource.data.userId)
+              ).data.suspensionReason == request.resource.data.reason
+              && getAfter(
+                moderationPath(request.resource.data.userId)
+              ).data.suspensionExplanation
+                  == request.resource.data.explanation
+              && getAfter(
+                moderationPath(request.resource.data.userId)
+              ).data.liftedAt == null
+              && getAfter(
+                moderationPath(request.resource.data.userId)
+              ).data.updatedAt == request.time
+            )
+            || (
+              request.resource.data.keys().hasAll([
+                "notificationId",
+                "userId",
+                "type",
+                "title",
+                "message",
+                "suspensionNumber",
+                "liftedAt",
+                "createdAt",
+                "isRead"
+              ])
+              && request.resource.data.keys().hasOnly([
+                "notificationId",
+                "userId",
+                "type",
+                "title",
+                "message",
+                "suspensionNumber",
+                "liftedAt",
+                "createdAt",
+                "isRead"
+              ])
+              && request.resource.data.notificationId == notificationId
+              && notificationId == "reportingSuspensionLifted_"
+                  + request.resource.data.userId + "_"
+                  + string(request.resource.data.suspensionNumber)
+              && request.resource.data.userId is string
+              && request.resource.data.type == "reportingSuspensionLifted"
+              && request.resource.data.title is string
+              && request.resource.data.message is string
+              && request.resource.data.suspensionNumber is int
+              && request.resource.data.suspensionNumber >= 1
+              && request.resource.data.liftedAt is timestamp
+              && request.resource.data.liftedAt == request.time
+              && request.resource.data.createdAt is timestamp
+              && request.resource.data.createdAt == request.time
+              && request.resource.data.isRead == false
+              && getAfter(
+                moderationPath(request.resource.data.userId)
+              ).data.suspensionCount
+                  == request.resource.data.suspensionNumber
+              && getAfter(
+                moderationPath(request.resource.data.userId)
+              ).data.liftedAt == request.resource.data.liftedAt
+              && getAfter(
+                moderationPath(request.resource.data.userId)
+              ).data.updatedAt == request.time
+            )
+          );
+
+      // Citizens can only mark their own notification as read.
+      allow update: if signedIn()
+          && resource.data.userId == request.auth.uid
+          && request.resource.data.userId == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            "isRead"
+          ])
+          && request.resource.data.isRead == true;
+
+      // Recipient-only hiding/restoring preserves the original notification.
+      allow update: if signedIn() && !isAdmin()
+          && resource.data.userId == request.auth.uid
+          && request.resource.data.userId == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            "deletedByCitizen"
+          ])
+          && request.resource.data.deletedByCitizen is bool;
+
+      allow delete: if false;
+    }
+
+    // Collections and operations not explicitly allowed above are denied.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

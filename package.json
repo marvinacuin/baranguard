@@ -1,0 +1,11 @@
+{
+  "name": "baranguard-firestore-rules-tests",
+  "private": true,
+  "scripts": {
+    "test:rules": "node --test tests/firestore/moderation.rules.test.mjs"
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^5.0.0",
+    "firebase": "^12.0.0"
+  }
+}

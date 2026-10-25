@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "688309111185",
+    "project_id": "baranguard-d68ad",
+    "storage_bucket": "baranguard-d68ad.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:688309111185:android:2421a585608a9a44d47230",
+        "android_client_info": {
+          "package_name": "com.example.baranguard"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCab56oPk1qO6Gz5kSxNSCxwO3FlWIvGmk"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

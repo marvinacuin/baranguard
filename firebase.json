@@ -1,0 +1,35 @@
+{
+  "flutter": {
+    "platforms": {
+      "android": {
+        "default": {
+          "projectId": "baranguard-d68ad",
+          "appId": "1:688309111185:android:2421a585608a9a44d47230",
+          "fileOutput": "android/app/google-services.json"
+        }
+      },
+      "dart": {
+        "lib/firebase_options.dart": {
+          "projectId": "baranguard-d68ad",
+          "configurations": {
+            "android": "1:688309111185:android:2421a585608a9a44d47230",
+            "ios": "1:688309111185:ios:eda3c72d194edc23d47230",
+            "macos": "1:688309111185:ios:eda3c72d194edc23d47230",
+            "web": "1:688309111185:web:b99c23062525152fd47230",
+            "windows": "1:688309111185:web:e8ca9bafcdee53a7d47230"
+          }
+        }
+      }
+    }
+  },
+  "firestore": {
+    "rules": "firestore.rules"
+  },
+  "emulators": {
+    "firestore": {
+      "host": "127.0.0.1",
+      "port": 8080
+    },
+    "singleProjectMode": true
+  }
+}
