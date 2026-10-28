@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'package:baranguard/features/admin/moderation/services/citizen_moderation_service.dart';
 import 'package:baranguard/features/admin/services/incident_group_service.dart';
@@ -830,6 +831,56 @@ class _AdminReportsScreenState extends State<AdminReportsScreen> {
   // REPORT DETAILS
   // =========================
 
+  Future<void> getDirections(
+    BuildContext context,
+    QueryDocumentSnapshot document,
+  ) async {
+    final data = document.data() as Map<String, dynamic>;
+    final rawLatitude = data["latitude"];
+    final rawLongitude = data["longitude"];
+    if (rawLatitude is! num || rawLongitude is! num) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text("This report has no valid location.")),
+      );
+      return;
+    }
+
+    final latitude = rawLatitude.toDouble();
+    final longitude = rawLongitude.toDouble();
+    if (!latitude.isFinite ||
+        !longitude.isFinite ||
+        latitude < -90 ||
+        latitude > 90 ||
+        longitude < -180 ||
+        longitude > 180) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text("This report has no valid location.")),
+      );
+      return;
+    }
+
+    final destination = Uri.https('www.google.com', '/maps/dir/', {
+      'api': '1',
+      'destination': '$latitude,$longitude',
+    });
+    var opened = false;
+    try {
+      opened = await launchUrl(
+        destination,
+        mode: LaunchMode.externalApplication,
+      );
+    } catch (_) {
+      // Launch failures and exceptions use the same user-facing message.
+    }
+    if (!opened && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text("Unable to open Google Maps directions. Please try again."),
+        ),
+      );
+    }
+  }
+
   Future<void> showReportDetails(
     BuildContext context,
     QueryDocumentSnapshot document,
@@ -1391,15 +1442,35 @@ class _AdminReportsScreenState extends State<AdminReportsScreen> {
                                             ),
                                           ),
                                       ];
-                                      return ReportCardActions(
-                                        details: buttons[0],
-                                        map: buttons[1],
-                                        update: buttons.length > 2
-                                            ? buttons[2]
-                                            : null,
+                                      return Column(
+                                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                                        children: [
+                                          ReportCardActions(
+                                            details: buttons[0],
+                                            map: buttons[1],
+                                          ),
+                                          if (buttons.length > 2) ...[
+                                            const SizedBox(height: AppSpacing.small),
+                                            buttons[2],
+                                          ],
+                                        ],
                                       );
                                     },
                                   ),
+                                  if (status == "Pending" || status == "In Progress") ...[
+                                    const SizedBox(height: AppSpacing.small),
+                                    SizedBox(
+                                      width: double.infinity,
+                                      child: OutlinedButton.icon(
+                                        onPressed: () => getDirections(context, document),
+                                        icon: const Icon(Icons.directions_outlined, size: 17),
+                                        label: const Text(
+                                          "Get Directions",
+                                          textAlign: TextAlign.center,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                 ],
                               ),
                             ),
