@@ -571,13 +571,6 @@ class _AdminRelatedReportMembersScreenState
                           icon: const Icon(Icons.camera_alt_outlined),
                           label: const Text("Take Photo"),
                         ),
-                        OutlinedButton.icon(
-                          onPressed: isSelectingImage
-                              ? null
-                              : () => selectImage(ImageSource.gallery),
-                          icon: const Icon(Icons.photo_library_outlined),
-                          label: const Text("Choose Photo"),
-                        ),
                       ],
                     ),
                     const SizedBox(height: AppSpacing.standard),
