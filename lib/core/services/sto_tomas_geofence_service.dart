@@ -15,7 +15,6 @@ class StoTomasGeofenceService {
   // BARANGUARD GEOFENCE CONFIGURATION
   // true  = Enforce Barangay Sto. Tomas geographic restriction.
   // false = Development/school testing outside Sto. Tomas.
-  // IMPORTANT: Set this to true before final deployment.
   // ==========================================================
   static const bool enableStoTomasGeofence = true;
 
