@@ -44,8 +44,11 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
 
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text("Password reset email sent."),
+          content: Text(
+            "Password reset email sent.\n\nDidn't receive the email? Please check your Spam or Junk folder if you can't find the email in your inbox.",
+          ),
           backgroundColor: Colors.green,
+          duration: Duration(seconds: 8),
         ),
       );
 

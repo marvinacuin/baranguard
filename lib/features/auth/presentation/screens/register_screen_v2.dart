@@ -359,9 +359,10 @@ class _RegisterScreenV2State extends State<RegisterScreenV2> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
-            "Registration successful!\nPlease verify your email before logging in.",
+            "Registration successful!\nPlease verify your email before logging in.\n\nDidn't receive the email? Please check your Spam or Junk folder if you can't find the email in your inbox.",
           ),
           backgroundColor: Colors.green,
+          duration: Duration(seconds: 8),
         ),
       );
 

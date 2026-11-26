@@ -240,7 +240,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       const SizedBox(height: AppSpacing.xSmall),
 
                       Text(
-                        "Citizen Member",
+                        "User",
                         textAlign: TextAlign.center,
 
                         style: Theme.of(context).textTheme.bodySmall?.copyWith(
