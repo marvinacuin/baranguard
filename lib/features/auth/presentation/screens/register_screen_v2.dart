@@ -303,10 +303,10 @@ class _RegisterScreenV2State extends State<RegisterScreenV2> {
       return;
     }
 
-    if (userAge < 18) {
+    if (userAge < 16) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text("You must be at least 18 years old."),
+          content: Text("You must be at least 16 years old and above."),
           backgroundColor: Colors.red,
         ),
       );
